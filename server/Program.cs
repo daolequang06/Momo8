@@ -130,7 +130,7 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 builder.Services.AddHttpClient<GroqChat>(client => client.Timeout = TimeSpan.FromSeconds(15))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 var listenPort = Environment.GetEnvironmentVariable("PORT") ?? Port.ToString();
-builder.WebHost.UseUrls($"http://127.0.0.1:{listenPort}");
+builder.WebHost.UseUrls($"http://0.0.0.0:{listenPort}");
 var app = builder.Build();
 
 app.UseDefaultFiles();

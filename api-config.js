@@ -1,2 +1,2 @@
-// Set this to the public HTTPS URL of the deployed backend (no trailing slash).
-window.PRIVACY_FIRST_AI_API_BASE = window.PRIVACY_FIRST_AI_API_BASE || "http://127.0.0.1:8765";
+// Use the current origin so the same build works locally and when hosted publicly.
+window.PRIVACY_FIRST_AI_API_BASE = window.PRIVACY_FIRST_AI_API_BASE || `${location.protocol}//${location.host}`;

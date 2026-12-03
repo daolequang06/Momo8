@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: momo7-shop
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: DATABASE_DIR
+        value: /var/data
