@@ -17,12 +17,12 @@ export default {
         const email = String(input.email || "").trim().toLowerCase();
         const fullName = String(input.fullName || "").trim();
         const role = input.role;
-        const password = String(input.password || "");
+        const passwordLength = Number(input.passwordLength || 0);
         if (fullName.length < 2 || fullName.length > 80) return fail("Vui lòng nhập họ tên hợp lệ.", 400);
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 160 || !["buyer", "seller"].includes(role)) return fail("Thông tin đăng ký không hợp lệ.", 400);
-        if (password.length < 8) return fail("Mật khẩu cần có ít nhất 8 ký tự.", 400);
-        const salt = crypto.getRandomValues(new Uint8Array(16));
-        const hash = await passwordHash(password, salt);
+        if (passwordLength < 8) return fail("Mật khẩu cần có ít nhất 8 ký tự.", 400);
+        const salt = decodeBase64Bytes(input.passwordSalt), hash = decodeBase64Bytes(input.passwordHash);
+        if (salt?.length !== 16 || hash?.length !== 32) return fail("Invalid password data.", 400);
         const now = new Date().toISOString();
         try {
           await env.DB.batch([
@@ -33,13 +33,26 @@ export default {
         return json(await createSession(env.DB, email, fullName, role), 201);
       }
 
+      if (url.pathname === "/api/login/challenge" && request.method === "POST") {
+        const input = await body(request), email = String(input.email || "").trim().toLowerCase();
+        const user = await env.DB.prepare("SELECT password_salt FROM users WHERE email=?").bind(email).first();
+        if (!user) return fail("Email or password is incorrect.", 401);
+        const challengeId = bytesToBase64(crypto.getRandomValues(new Uint8Array(24)));
+        const challenge = crypto.getRandomValues(new Uint8Array(32)), now = Date.now();
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM auth_challenges WHERE expires_at <= ?").bind(new Date(now).toISOString()),
+          env.DB.prepare("INSERT INTO auth_challenges(challenge_id,email,challenge,expires_at) VALUES(?,?,?,?)").bind(challengeId,email,challenge,new Date(now+120000).toISOString())
+        ]);
+        return json({ challengeId, challenge: bytesToBase64(challenge), salt: bytesToBase64(asBytes(user.password_salt)), iterations: PBKDF2_ITERATIONS });
+      }
+
       if (url.pathname === "/api/login" && request.method === "POST") {
         const input = await body(request);
         const email = String(input.email || "").trim().toLowerCase();
         const user = await env.DB.prepare("SELECT full_name,role,password_salt,password_hash FROM users WHERE email=?").bind(email).first();
         if (!user) return fail("Email hoặc mật khẩu không chính xác.", 401);
-        const supplied = await passwordHash(String(input.password || ""), user.password_salt);
-        if (!constantTimeEqual(supplied, user.password_hash)) return fail("Email hoặc mật khẩu không chính xác.", 401);
+        const supplied = input.proof;
+        if (!await verifyPasswordProof(env.DB,email,input.challengeId,supplied,user.password_hash)) return fail("Email hoặc mật khẩu không chính xác.", 401);
         return json(await createSession(env.DB, email, user.full_name, user.role));
       }
 
@@ -122,11 +135,12 @@ export default {
       if (url.pathname === "/api/password" && request.method === "POST") {
         const input = await body(request);
         const user = await env.DB.prepare("SELECT password_salt,password_hash FROM users WHERE email=?").bind(email).first();
-        if (!user || !constantTimeEqual(await passwordHash(String(input.currentPassword||""),user.password_salt),user.password_hash)) return fail("Mật khẩu hiện tại không chính xác.", 400);
-        const password = String(input.newPassword||"");
-        if (password.length < 8) return fail("Mật khẩu mới cần có ít nhất 8 ký tự.", 400);
-        const salt = crypto.getRandomValues(new Uint8Array(16));
-        await env.DB.prepare("UPDATE users SET password_salt=?,password_hash=? WHERE email=?").bind(salt,await passwordHash(password,salt),email).run();
+        if (!user || !await verifyPasswordProof(env.DB,email,input.challengeId,input.proof,user.password_hash)) return fail("Mật khẩu hiện tại không chính xác.", 400);
+        const passwordLength = Number(input.newPasswordLength || 0);
+        if (passwordLength < 8) return fail("Mật khẩu mới cần có ít nhất 8 ký tự.", 400);
+        const salt = decodeBase64Bytes(input.newPasswordSalt), hash = decodeBase64Bytes(input.newPasswordHash);
+        if (salt?.length !== 16 || hash?.length !== 32) return fail("Thông tin mật khẩu mới không hợp lệ.", 400);
+        await env.DB.prepare("UPDATE users SET password_salt=?,password_hash=? WHERE email=?").bind(salt,hash,email).run();
         return json({ ok: true });
       }
 
@@ -339,9 +353,25 @@ export default {
 function json(value, status = 200) { return Response.json(value, { status }); }
 function fail(error, status) { return json({ error }, status); }
 async function body(request) { return await request.json(); }
-async function passwordHash(password, salt) {
-  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: asBytes(salt), iterations: PBKDF2_ITERATIONS, hash: "SHA-256" }, key, 256));
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+function decodeBase64Bytes(value) {
+  if (typeof value !== "string") return null;
+  try { return Uint8Array.from(atob(value), char => char.charCodeAt(0)); } catch { return null; }
+}
+async function verifyPasswordProof(db, email, challengeId, proof, storedHash) {
+  if (typeof challengeId !== "string" || typeof proof !== "string") return false;
+  const row = await db.prepare("SELECT email,challenge,expires_at FROM auth_challenges WHERE challenge_id=?").bind(challengeId).first();
+  if (row) await db.prepare("DELETE FROM auth_challenges WHERE challenge_id=?").bind(challengeId).run();
+  if (!row || row.email !== email || Date.parse(row.expires_at) <= Date.now()) return false;
+  const proofBytes = decodeBase64Bytes(proof);
+  if (!proofBytes || proofBytes.length !== 32) return false;
+  const key = await crypto.subtle.importKey("raw", asBytes(storedHash), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const expected = new Uint8Array(await crypto.subtle.sign("HMAC", key, asBytes(row.challenge)));
+  return constantTimeEqual(expected, proofBytes);
 }
 function asBytes(value) {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);

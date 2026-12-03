@@ -6,6 +6,26 @@
   let saving = Promise.resolve();
   let publishedProductsSnapshot = null;
   let siteChatHistory = [];
+  const passwordIterations = 210000;
+
+  function bytesToBase64(bytes) {
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+  function base64ToBytes(value) {
+    return Uint8Array.from(atob(value), char => char.charCodeAt(0));
+  }
+  async function derivePasswordKey(password, salt, iterations = passwordIterations) {
+    const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, material, 256));
+  }
+  async function passwordProof(password, challenge) {
+    const derived = await derivePasswordKey(password, base64ToBytes(challenge.salt), challenge.iterations);
+    const key = await crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const signature = await crypto.subtle.sign("HMAC", key, base64ToBytes(challenge.challenge));
+    return bytesToBase64(new Uint8Array(signature));
+  }
 
   function recentAssistantHistory(messages) {
     return (Array.isArray(messages) ? messages : []).slice(-16).flatMap(message => {
@@ -662,7 +682,12 @@
     if (newPassword !== confirmPassword) return setAccountFormMessage("Mật khẩu mới và phần xác nhận không khớp.");
     if (currentPassword === newPassword) return setAccountFormMessage("Mật khẩu mới phải khác mật khẩu hiện tại.");
     try {
-      await request("/password", { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) });
+      const email = authSession.account.email;
+      const challenge = await request("/login/challenge", { method: "POST", body: JSON.stringify({ email }) });
+      const proof = await passwordProof(currentPassword, challenge);
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const hash = await derivePasswordKey(newPassword, salt);
+      await request("/password", { method: "POST", body: JSON.stringify({ challengeId: challenge.challengeId, proof, newPasswordLength: newPassword.length, newPasswordSalt: bytesToBase64(salt), newPasswordHash: bytesToBase64(hash) }) });
       form.reset();
       setAccountFormMessage("Đổi mật khẩu thành công.", false);
     } catch (error) { setAccountFormMessage(error.message || "Không thể đổi mật khẩu."); }
@@ -730,18 +755,22 @@
     const button = form.querySelector("button[type=submit]");
     if (button) button.disabled = true;
     try {
-      const result = await request(register ? "/register" : "/login", {
-        method: "POST",
-        body: JSON.stringify(register ? {
-          fullName: String(data.get("fullName") || "").trim(),
-          email: String(data.get("email") || "").trim().toLowerCase(),
-          role: String(data.get("role") || "buyer"),
-          password: String(data.get("password") || "")
-        } : {
-          email: String(data.get("email") || "").trim().toLowerCase(),
-          password: String(data.get("password") || "")
-        })
-      });
+      const email = String(data.get("email") || "").trim().toLowerCase();
+      const password = String(data.get("password") || "");
+      let result;
+      if (register) {
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const hash = await derivePasswordKey(password, salt);
+        result = await request("/register", { method: "POST", body: JSON.stringify({
+          fullName: String(data.get("fullName") || "").trim(), email,
+          role: String(data.get("role") || "buyer"), passwordLength: password.length,
+          passwordSalt: bytesToBase64(salt), passwordHash: bytesToBase64(hash)
+        }) });
+      } else {
+        const challenge = await request("/login/challenge", { method: "POST", body: JSON.stringify({ email }) });
+        const proof = await passwordProof(password, challenge);
+        result = await request("/login", { method: "POST", body: JSON.stringify({ email, challengeId: challenge.challengeId, proof }) });
+      }
       await enterAccount(result.account, result.token);
     } catch (error) {
       setAuthMessage(authError(error));
