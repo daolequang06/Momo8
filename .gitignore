@@ -1,0 +1,24 @@
+.dotnet-home/
+.nuget/
+server/bin/
+server/obj/
+database/app.sqlite
+database/app.sqlite-shm
+database/app.sqlite-wal
+portable/PrivacyFirstAI/database/
+
+# Local secrets and runtime data
+.env
+.env.*
+!.env.example
+
+# Runtime databases and generated build/package output
+**/database/*.sqlite
+**/database/*.sqlite-shm
+**/database/*.sqlite-wal
+**/bin/
+**/obj/
+.dotnet-home/
+.nuget/
+portable/
+tmp/
