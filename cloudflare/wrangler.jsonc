@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "momo8-app",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-03",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "momo8-db",
+      "database_id": "e2781dad-f7d7-455a-8ff3-719bbb7a8978",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
