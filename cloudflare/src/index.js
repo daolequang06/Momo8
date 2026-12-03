@@ -341,10 +341,37 @@ function fail(error, status) { return json({ error }, status); }
 async function body(request) { return await request.json(); }
 async function passwordHash(password, salt) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" }, key, 256));
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", salt: asBytes(salt), iterations: PBKDF2_ITERATIONS, hash: "SHA-256" }, key, 256));
+}
+function asBytes(value) {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  if (typeof value === "string") {
+    const encoded = value.startsWith("base64:") ? value.slice(7) : value;
+    const hex = value.startsWith("hex:") ? value.slice(4) : encoded;
+    if (/^(?:[\da-f]{2})+$/i.test(hex)) {
+      return Uint8Array.from(hex.match(/.{2}/g), byte => parseInt(byte, 16));
+    }
+    const binary = atob(encoded);
+    return Uint8Array.from(binary, char => char.charCodeAt(0));
+  }
+  if (value && typeof value === "object") {
+    if (Array.isArray(value.data)) return Uint8Array.from(value.data);
+    if (value.buffer instanceof ArrayBuffer) {
+      const offset = Number.isInteger(value.byteOffset) ? value.byteOffset : 0;
+      const length = Number.isInteger(value.byteLength) ? value.byteLength : value.buffer.byteLength - offset;
+      return new Uint8Array(value.buffer, offset, length);
+    }
+    const keys = Object.keys(value);
+    if (keys.length && keys.every((key, index) => key === String(index))) {
+      return Uint8Array.from(keys.map(key => value[key]));
+    }
+  }
+  throw new TypeError("Dữ liệu mật khẩu từ D1 không ở định dạng byte hợp lệ.");
 }
 function constantTimeEqual(a, b) {
-  a = new Uint8Array(a); b = new Uint8Array(b);
+  a = asBytes(a); b = asBytes(b);
   if (a.length !== b.length) return false;
   let diff = 0; for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
   return diff === 0;
